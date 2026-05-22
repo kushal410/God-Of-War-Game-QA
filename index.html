@@ -3,170 +3,515 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>2D Car Runner Prototype</title>
+    <title>God of War: Echoes of Yggdrasil</title>
     <style>
         body {
             margin: 0;
-            background-color: #222;
+            background-color: #050b14;
             display: flex;
             justify-content: center;
             align-items: center;
             height: 100vh;
-            font-family: sans-serif;
+            font-family: 'Georgia', serif;
+            color: #fff;
             overflow: hidden;
+            user-select: none;
         }
         #gameCanvas {
-            border: 4px solid #fff;
-            background-color: #333;
-            box-shadow: 0 10px 30px rgba(0,0,0,0.5);
+            border: 4px solid #4a5d6e;
+            border-radius: 4px;
+            background-color: #1a2634;
+            box-shadow: 0 0 30px rgba(0, 180, 216, 0.3);
+            cursor: crosshair;
         }
     </style>
 </head>
 <body>
 
-    <canvas id="gameCanvas" width="400" height="600"></canvas>
+    <canvas id="gameCanvas" width="950" height="500"></canvas>
 
 <script>
     const canvas = document.getElementById("gameCanvas");
     const ctx = canvas.getContext("2d");
 
-    // 1. Setup Lanes and Player
-    const LANES = [80, 200, 320]; // Center X coordinate of each lane
-    let currentLane = 1;          // Start in the middle lane (index 1)
+    // Disable the right-click menu so we can use it to recall the axe
+    window.addEventListener('contextmenu', e => e.preventDefault());
 
-    let player = {
-        x: LANES[currentLane],
-        y: 500,
-        width: 45,
-        height: 75,
-        color: "#007bff" // Blue car
-    };
-
-    // 2. Obstacles (Enemy cars)
-    let obstacle = {
-        x: LANES[Math.floor(Math.random() * LANES.length)],
-        y: -100,
-        width: 45,
-        height: 75,
-        speed: 5,
-        color: "#dc3545" // Red car
-    };
-
+    // --- GAME STATES & WORLD ---
+    const GROUND_Y = 430;
     let score = 0;
+    let kills = 0;
     let gameOver = false;
+    let gameWon = false;
+    let bossSpawned = false;
 
-    // 3. Control Event Listener (Left / Right Arrow Keys)
+    const keys = { a: false, d: false };
+    const mouse = { x: 0, y: 0 };
+
+    // --- ENTITIES ---
+    let player = {
+        x: 150,
+        y: GROUND_Y - 70,
+        width: 40,
+        height: 70,
+        speed: 4,
+        health: 100,
+        maxHealth: 100,
+        hasAxe: true,
+        facing: 1 // 1 = right, -1 = left
+    };
+
+    let axe = {
+        x: 0, y: 0,
+        vx: 0, vy: 0,
+        width: 24, height: 24,
+        isThrown: false,
+        isReturning: false,
+        angle: 0,
+        spinSpeed: 0.2
+    };
+
+    let enemies = [];
+    let boss = null;
+    let particles = [];
+    let lightningStrikes = [];
+
+    // --- INPUT HANDLERS ---
     window.addEventListener("keydown", (e) => {
-        if (gameOver) {
-            if (e.key === "Enter" || e.key === " ") {
-                resetGame();
-            }
-            return;
-        }
+        if (e.key.toLowerCase() === "a" || e.key === "ArrowLeft") keys.a = true;
+        if (e.key.toLowerCase() === "d" || e.key === "ArrowRight") keys.d = true;
+        if (e.key.toLowerCase() === "r") recallAxe();
+        if ((gameOver || gameWon) && e.key === "Enter") resetGame();
+    });
 
-        if (e.key === "ArrowLeft" && currentLane > 0) {
-            currentLane--;
-        } else if (e.key === "ArrowRight" && currentLane < 2) {
-            currentLane++;
+    window.addEventListener("keyup", (e) => {
+        if (e.key.toLowerCase() === "a" || e.key === "ArrowLeft") keys.a = false;
+        if (e.key.toLowerCase() === "d" || e.key === "ArrowRight") keys.d = false;
+    });
+
+    canvas.addEventListener("mousemove", (e) => {
+        const rect = canvas.getBoundingClientRect();
+        mouse.x = e.clientX - rect.left;
+        mouse.y = e.clientY - rect.top;
+    });
+
+    canvas.addEventListener("mousedown", (e) => {
+        if (gameOver || gameWon) return;
+        if (e.button === 0) { // Left Click: Throw
+            throwAxe();
+        } else if (e.button === 2) { // Right Click: Recall
+            recallAxe();
         }
     });
 
-    // 4. Reset Function
+    // --- MECHANICS ---
+    function throwAxe() {
+        if (!player.hasAxe) return;
+        
+        let targetAngle = Math.atan2(mouse.y - (player.y + 30), mouse.x - (player.x + 20));
+        axe.x = player.x + 20;
+        axe.y = player.y + 30;
+        axe.vx = Math.cos(targetAngle) * 15;
+        axe.vy = Math.sin(targetAngle) * 15;
+        axe.isThrown = true;
+        axe.isReturning = false;
+        player.hasAxe = false;
+
+        createExplosion(axe.x, axe.y, "#00b4d8", 8); // Frost flash on throw
+    }
+
+    function recallAxe() {
+        if (player.hasAxe || !axe.isThrown) return;
+        axe.isReturning = true;
+    }
+
+    function spawnMinion() {
+        if (bossSpawned || gameOver) return;
+        enemies.push({
+            x: canvas.width + 30,
+            y: GROUND_Y - 60,
+            width: 35,
+            height: 60,
+            speed: Math.random() * 1 + 1.5,
+            health: 1,
+            maxHealth: 1,
+            type: "draugr",
+            color: "#e65c00"
+        });
+    }
+
+    function spawnThor() {
+        bossSpawned = true;
+        boss = {
+            x: canvas.width - 150,
+            y: GROUND_Y - 100,
+            width: 60,
+            height: 100,
+            health: 20,
+            maxHealth: 20,
+            type: "thor",
+            color: "#ff3333",
+            lastAttack: 0,
+            attackCooldown: 2000
+        };
+    }
+
+    function createExplosion(x, y, color, count) {
+        for(let i=0; i<count; i++) {
+            particles.push({
+                x, y,
+                vx: (Math.random() - 0.5) * 6,
+                vy: (Math.random() - 0.5) * 6,
+                radius: Math.random() * 3 + 1,
+                color: color,
+                alpha: 1,
+                decay: Math.random() * 0.02 + 0.01
+            });
+        }
+    }
+
+    function triggerLightning(targetX) {
+        lightningStrikes.push({
+            x: targetX,
+            alpha: 1,
+            points: [
+                {x: targetX, y: 0},
+                {x: targetX + (Math.random() - 0.5) * 40, y: 150},
+                {x: targetX + (Math.random() - 0.5) * 40, y: 300},
+                {x: targetX, y: GROUND_Y}
+            ]
+        });
+        createExplosion(targetX, GROUND_Y - 10, "#ffe600", 15);
+    }
+
     function resetGame() {
-        currentLane = 1;
-        player.x = LANES[currentLane];
-        obstacle.y = -100;
-        obstacle.x = LANES[Math.floor(Math.random() * LANES.length)];
-        obstacle.speed = 5;
+        player.health = 100;
+        player.x = 150;
+        player.hasAxe = true;
+        axe.isThrown = false;
+        axe.isReturning = false;
+        enemies = [];
+        particles = [];
+        lightningStrikes = [];
+        boss = null;
+        bossSpawned = false;
+        kills = 0;
         score = 0;
         gameOver = false;
+        gameWon = false;
     }
 
-    // 5. Main Game Loop
+    // --- GAME LOGIC COMPUTE ENGINE ---
     function update() {
-        if (!gameOver) {
-            // Smoothly slide player to the selected lane X coordinate
-            let targetX = LANES[currentLane];
-            player.x += (targetX - player.x) * 0.3;
+        if (gameOver || gameWon) return;
 
-            // Move obstacle down the screen
-            obstacle.y += obstacle.speed;
+        // 1. Player Movement Logic
+        if (keys.a) { player.x -= player.speed; player.facing = -1; }
+        if (keys.d) { player.x += player.speed; player.facing = 1; }
+        if (player.x < 0) player.x = 0;
+        if (player.x > canvas.width - player.width) player.x = canvas.width - player.width;
 
-            // Reset obstacle when it leaves the screen
-            if (obstacle.y > canvas.height) {
-                obstacle.y = -100;
-                obstacle.x = LANES[Math.floor(Math.random() * LANES.length)];
-                score++;
-                obstacle.speed += 0.4; // Make the game faster and harder
+        // 2. Axe Physics Engine (Throw and Recall Loop)
+        if (axe.isThrown) {
+            if (axe.isReturning) {
+                // Track back dynamically to Kratos' hands
+                let dx = (player.x + 20) - axe.x;
+                let dy = (player.y + 30) - axe.y;
+                let dist = Math.sqrt(dx * dx + dy * dy);
+                
+                if (dist < 25) { // Caught back the axe safely
+                    axe.isThrown = false;
+                    axe.isReturning = false;
+                    player.hasAxe = true;
+                } else {
+                    axe.vx = (dx / dist) * 16;
+                    axe.vy = (dy / dist) * 16;
+                    axe.x += axe.vx;
+                    axe.y += axe.vy;
+                }
+            } else {
+                // Free Flight Mode
+                axe.x += axe.vx;
+                axe.y += axe.vy;
+                // Add gravity dynamic slide if far out
+                axe.vy += 0.15;
+
+                // Stop if hits edge maps without recall initiated
+                if (axe.x < 0 || axe.x > canvas.width || axe.y > GROUND_Y) {
+                    axe.vx = 0; axe.vy = 0;
+                }
+            }
+            axe.angle += axe.spinSpeed;
+            createExplosion(axe.x, axe.y, "rgba(144, 224, 239, 0.4)", 1); // Frost trail effect
+        }
+
+        // 3. Spawn Minions Cycle
+        if (!bossSpawned && enemies.length < 3 && Math.random() < 0.015) {
+            spawnMinion();
+        }
+
+        // Trigger Boss Condition
+        if (kills >= 10 && !bossSpawned) {
+            spawnThor();
+        }
+
+        // 4. Enemy Processing Array
+        for (let i = enemies.length - 1; i >= 0; i--) {
+            let e = enemies[i];
+            
+            // Move toward player position
+            let dir = player.x - e.x;
+            e.x += Math.sign(dir) * e.speed;
+
+            // Damage player context check
+            if (Math.abs(player.x - e.x) < 25) {
+                player.health -= 0.5;
+                if (player.health <= 0) gameOver = true;
             }
 
-            // Simple Collision Detection (AABB bounding box)
-            // Centering correction adjustment since player.x is the center of the car
-            let pLeft = player.x - player.width / 2;
-            let pRight = player.x + player.width / 2;
-            let oLeft = obstacle.x - obstacle.width / 2;
-            let oRight = obstacle.x + obstacle.width / 2;
-
-            if (pLeft < oRight && pRight > oLeft && player.y < obstacle.y + obstacle.height && player.y + player.height > obstacle.y) {
-                gameOver = true;
+            // Hit by spinning Leviathan Axe detection
+            if (axe.isThrown && Math.abs(axe.x - (e.x + e.width/2)) < 25 && Math.abs(axe.y - (e.y + e.height/2)) < 35) {
+                createExplosion(e.x + e.width/2, e.y + e.height/2, "#ff4d4d", 8);
+                enemies.splice(i, 1);
+                kills++;
+                score += 50;
             }
+        }
+
+        // 5. Boss Fight Processing Unit (Thor Battle)
+        if (bossSpawned && boss) {
+            let now = Date.now();
+            
+            // Basic float movement pacing
+            boss.x += Math.sin(now / 400) * 1.5;
+
+            // Thor attacks with thunder lightning bolts
+            if (now - boss.lastAttack > boss.attackCooldown) {
+                triggerLightning(player.x + 20); // Aiming directly at player
+                boss.lastAttack = now;
+                
+                // Deal damage if player caught in immediate blast radius
+                if (Math.abs(player.x + 20 - player.x) < 50) {
+                    player.health -= 15;
+                    if (player.health <= 0) gameOver = true;
+                }
+            }
+
+            // Hit by Leviathan Axe check
+            if (axe.isThrown && Math.abs(axe.x - (boss.x + boss.width/2)) < 35 && Math.abs(axe.y - (boss.y + boss.height/2)) < 55) {
+                boss.health--;
+                createExplosion(boss.x + boss.width/2, boss.y + boss.height/2, "#00b4d8", 10);
+                
+                // Knockback or deflect axe on hitting divine shield
+                if (!axe.isReturning) {
+                    axe.vx = -axe.vx * 0.4;
+                    axe.vy = -5;
+                }
+
+                if (boss.health <= 0) {
+                    createExplosion(boss.x + boss.width/2, boss.y + boss.height/2, "#ffe600", 40);
+                    boss = null;
+                    gameWon = true;
+                    score += 1000;
+                }
+            }
+        }
+
+        // 6. FX Element Lifecycle loops
+        for (let i = particles.length - 1; i >= 0; i--) {
+            let p = particles[i];
+            p.x += p.vx; p.y += p.vy;
+            p.alpha -= p.decay;
+            if (p.alpha <= 0) particles.splice(i, 1);
+        }
+
+        for (let i = lightningStrikes.length - 1; i >= 0; i--) {
+            lightningStrikes[i].alpha -= 0.05;
+            if (lightningStrikes[i].alpha <= 0) lightningStrikes.splice(i, 1);
         }
     }
 
-    // 6. Draw everything on Canvas
+    // --- RENDER ART MATRIX ---
     function draw() {
-        // Clear screen with asphalt gray
-        ctx.fillStyle = "#3a3a3a";
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+        // 1. Background Cinematic Blend (Snowy Mountains & Big World Tree)
+        let skyGrad = ctx.createLinearGradient(0, 0, 0, canvas.height);
+        skyGrad.addColorStop(0, "#08101f");
+        skyGrad.addColorStop(0.6, "#18283d");
+        skyGrad.addColorStop(1, "#2c445e");
+        ctx.fillStyle = skyGrad;
         ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-        // Draw Lane Strips (Road lines)
-        ctx.strokeStyle = "#ffffff";
-        ctx.lineWidth = 4;
-        ctx.setLineDash([20, 20]); // Dashed line effect
-        
+        // Draw The Massive Tree (Yggdrasil Silhouette Backdrop)
+        ctx.fillStyle = "rgba(10, 20, 30, 0.35)";
+        ctx.fillRect(canvas.width / 2 - 40, 50, 80, GROUND_Y - 50); // Trunk
         ctx.beginPath();
-        ctx.moveTo(140, 0); ctx.lineTo(140, canvas.height);
-        ctx.moveTo(260, 0); ctx.lineTo(260, canvas.height);
-        ctx.stroke();
+        ctx.arc(canvas.width / 2, 90, 160, 0, Math.PI * 2); // Foliage
+        ctx.fill();
 
-        // Draw Player Car
-        ctx.fillStyle = player.color;
-        ctx.fillRect(player.x - player.width / 2, player.y, player.width, player.height);
+        // Distant Mountain Ranges
+        ctx.fillStyle = "#22354a";
+        ctx.beginPath();
+        ctx.moveTo(0, GROUND_Y); ctx.lineTo(200, 220); ctx.lineTo(450, GROUND_Y);
+        ctx.moveTo(350, GROUND_Y); ctx.lineTo(650, 180); ctx.lineTo(950, GROUND_Y);
+        ctx.fill();
 
-        // Draw Obstacle Car
-        ctx.fillStyle = obstacle.color;
-        ctx.fillRect(obstacle.x - obstacle.width / 2, obstacle.y, obstacle.width, obstacle.height);
-
-        // Draw Score UI
+        // Snowy Ground Pass
+        ctx.fillStyle = "#e6effa";
+        ctx.fillRect(0, GROUND_Y, canvas.width, canvas.height - GROUND_Y);
         ctx.fillStyle = "#ffffff";
-        ctx.font = "bold 24px Arial";
-        ctx.setLineDash([]); // Reset line dashes so text isn't weird
-        ctx.fillText(`Score: ${score}`, 20, 40);
+        ctx.fillRect(0, GROUND_Y, canvas.width, 10); // Fresh powder cap
 
-        // Game Over Overlay
+        // 2. Render FX Elements (Particles & Lightning Systems)
+        particles.forEach(p => {
+            ctx.save();
+            ctx.globalAlpha = p.alpha;
+            ctx.fillStyle = p.color;
+            ctx.beginPath();
+            ctx.arc(p.x, p.y, p.radius, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.restore();
+        });
+
+        lightningStrikes.forEach(l => {
+            ctx.save();
+            ctx.globalAlpha = l.alpha;
+            ctx.strokeStyle = "#fffb80";
+            ctx.lineWidth = 5;
+            ctx.shadowBlur = 20;
+            ctx.shadowColor = "#ffea00";
+            ctx.beginPath();
+            ctx.moveTo(l.points[0].x, l.points[0].y);
+            for(let i=1; i<l.points.length; i++) {
+                ctx.lineTo(l.points[i].x, l.points[i].y);
+            }
+            ctx.stroke();
+            ctx.restore();
+        });
+
+        // 3. Draw Minions (Draugr)
+        enemies.forEach(e => {
+            ctx.fillStyle = e.color;
+            ctx.fillRect(e.x, e.y, e.width, e.height);
+            // Glowing fiery ancient eyes
+            ctx.fillStyle = "#ffa500";
+            ctx.fillRect(e.x + (player.x > e.x ? e.width - 10 : 4), e.y + 12, 6, 4);
+        });
+
+        // 4. Draw Final Boss (Thor, God of Thunder)
+        if (bossSpawned && boss) {
+            ctx.save();
+            // Cape & Armor
+            ctx.fillStyle = "#800000"; // Deep Crimson
+            ctx.fillRect(boss.x - 8, boss.y + 20, boss.width + 16, boss.height - 20);
+            ctx.fillStyle = boss.color;
+            ctx.fillRect(boss.x, boss.y, boss.width, boss.height);
+
+            // Mjolnir Hammer (Glow Engine active)
+            ctx.fillStyle = "#5a6670";
+            ctx.shadowBlur = Date.now() % 400 > 200 ? 15 : 2;
+            ctx.shadowColor = "#00f0ff";
+            ctx.fillRect(boss.x - 15, boss.y + boss.height - 40, 25, 18); // Hammer head
+            ctx.fillStyle = "#3a444d";
+            ctx.fillRect(boss.x, boss.y + boss.height - 40, 4, 35); // Handle
+
+            // Boss Health Bar UI overlay
+            ctx.restore();
+            ctx.fillStyle = "#222";
+            ctx.fillRect(canvas.width / 2 - 150, 30, 300, 14);
+            ctx.fillStyle = "#ff1a1a";
+            ctx.fillRect(canvas.width / 2 - 150, 30, 300 * (boss.health / boss.maxHealth), 14);
+            ctx.fillStyle = "#fff";
+            ctx.font = "bold 12px sans-serif";
+            ctx.fillText("THOR, THE GOD OF THUNDER", canvas.width / 2 - 85, 24);
+        }
+
+        // 5. Draw Kratos (The Spartan Protagonist)
+        ctx.save();
+        ctx.fillStyle = "#dcdcdc"; // Pale white ash skin tone
+        ctx.fillRect(player.x, player.y, player.width, player.height);
+        
+        // The Iconic Red Tattoo Line
+        ctx.fillStyle = "#cc0000";
+        ctx.fillRect(player.x + (player.facing === 1 ? player.width - 14 : 8), player.y, 6, 35);
+
+        // Armor Waist Guard
+        ctx.fillStyle = "#5c4033";
+        ctx.fillRect(player.x - 2, player.y + player.height - 30, player.width + 4, 15);
+
+        // Render Armed Weapon if held
+        if (player.hasAxe) {
+            ctx.save();
+            ctx.translate(player.x + player.width/2 + (player.facing * 10), player.y + 25);
+            ctx.rotate(player.facing === 1 ? 0.3 : -0.3);
+            // Axe Staff handle
+            ctx.fillStyle = "#4a3525";
+            ctx.fillRect(-2, -20, 4, 45);
+            // Glowing Runic Frost Blade
+            ctx.fillStyle = "#b0e0e6";
+            ctx.beginPath();
+            ctx.arc(player.facing * 6, -10, 8, -Math.PI/2, Math.PI/2, player.facing === -1);
+            ctx.fill();
+            ctx.restore();
+        }
+        ctx.restore();
+
+        // 6. Draw Leviathan Axe (In Mid-air Flight path)
+        if (axe.isThrown) {
+            ctx.save();
+            ctx.translate(axe.x, axe.y);
+            ctx.rotate(axe.angle);
+            // Handle shaft
+            ctx.fillStyle = "#4a3525";
+            ctx.fillRect(-2, -12, 4, 24);
+            // Cyan Engraved Blade Head
+            ctx.fillStyle = "#00b4d8";
+            ctx.fillRect(2, -10, 10, 8);
+            ctx.restore();
+        }
+
+        // 7. HUD Game HUD display metrics
+        ctx.fillStyle = "#fff";
+        ctx.font = "bold 16px sans-serif";
+        ctx.fillText(`Kills: ${kills}/10 to summon Thor`, 20, 35);
+        ctx.fillText(`Score: ${score}`, 20, 60);
+
+        // Health Bar UI
+        ctx.fillStyle = "#444";
+        ctx.fillRect(20, 75, 180, 12);
+        ctx.fillStyle = "#00cc44";
+        ctx.fillRect(20, 75, 180 * (player.health / player.maxHealth), 12);
+
+        // Screens: GAME OVER / VICTORY OVERLAYS
         if (gameOver) {
-            ctx.fillStyle = "rgba(0, 0, 0, 0.75)";
-            ctx.fillRect(0, 0, canvas.width, canvas.height);
-
-            ctx.fillStyle = "#ffc107";
-            ctx.font = "bold 30px Arial";
-            ctx.textAlign = "center";
-            ctx.fillText("GAME OVER", canvas.width / 2, canvas.height / 2 - 20);
-            
-            ctx.fillStyle = "#ffffff";
-            ctx.font = "18px Arial";
-            ctx.fillText("Press SPACEBAR or ENTER to Restart", canvas.width / 2, canvas.height / 2 + 20);
-            ctx.textAlign = "left"; // Reset alignment
+            renderEndScreen("YOU PERISHED", "#cc0000");
+        } else if (gameWon) {
+            renderEndScreen("THOR DEFEATED", "#ffe600");
         }
     }
 
+    function renderEndScreen(msg, titleColor) {
+        ctx.fillStyle = "rgba(5, 10, 20, 0.85)";
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.fillStyle = titleColor;
+        ctx.font = "bold 52px Georgia";
+        ctx.textAlign = "center";
+        ctx.fillText(msg, canvas.width / 2, canvas.height / 2 - 20);
+        ctx.fillStyle = "#fff";
+        ctx.font = "18px sans-serif";
+        ctx.fillText("Press ENTER to Begin a New Saga", canvas.width / 2, canvas.height / 2 + 30);
+        ctx.textAlign = "left";
+    }
+
+    // --- TIMESTEP EXECUTION VALVE ---
     function loop() {
         update();
         draw();
         requestAnimationFrame(loop);
     }
 
-    // Start the game loop
+    // Fire Engine initialization sequence
     loop();
 </script>
 
